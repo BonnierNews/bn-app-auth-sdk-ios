@@ -21,6 +21,16 @@ class AuthStorageMock: NSObject, AuthStoraging {
         _storedState = nil
     }
     
+    var useAccessGroupLastValue: String??
+    func useAccessGroup(_ accessGroup: String?) {
+        useAccessGroupLastValue = .some(accessGroup)
+    }
+
+    var storageLocationReturnValue: KeychainStorageLocation?
+    var storageLocation: KeychainStorageLocation? {
+        storageLocationReturnValue
+    }
+
     func didChange(_ state: OIDAuthState) {
         _storedState = state
     }

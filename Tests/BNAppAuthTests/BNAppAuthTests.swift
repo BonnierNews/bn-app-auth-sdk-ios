@@ -298,6 +298,21 @@ final class bn_app_authTests: XCTestCase {
         }
     }
     
+    func testConfigure_shouldPassTheKeychainAccessGroupToStorage() throws {
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+    }
+
+    func testConfigure_withoutKeychainAccessGroup_shouldPassNil() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some(nil))
+    }
+
+    func testKeychainStorageLocation_shouldComeFromStorage() throws {
+        authStorageMock.storageLocationReturnValue = .appGroup
+        XCTAssertEqual(sut.keychainStorageLocation, .appGroup)
+    }
+
     func testLogin_configuredAndWithDelegate_shouldCallDiscoveryAndDefaultAuthorizationFlowBuilder() throws {
         sut.configure(client: MockHelper.clientConfiguration())
         sut.delegate = delegateMock

@@ -91,6 +91,7 @@ public class BNAppAuth: NSObject {
 
     public func configure(client: ClientConfiguration) {
         self.client = client
+        authStorage.useAccessGroup(client.keychainAccessGroup)
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = 5
         sessionConfig.timeoutIntervalForResource = 5
@@ -99,6 +100,11 @@ public class BNAppAuth: NSObject {
 
     public var isAuthorized: Bool {
         authState?.isAuthorized == true
+    }
+
+    /// Where the stored login is. `nil` while the keychain is locked.
+    public var keychainStorageLocation: KeychainStorageLocation? {
+        authStorage.storageLocation
     }
 
     public func createAccount(locale: String? = nil, consentId: String? = nil, completion: ((Result<Void,Error>) -> Void)?) {

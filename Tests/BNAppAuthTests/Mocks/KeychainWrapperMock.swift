@@ -13,10 +13,20 @@ class KeychainWrapperMock: KeychainWrapping {
         return _data[key]
     }
     
+    var readResultOverride: KeychainReadResult?
+    var readForKeyInvokeCount = 0
+    func read(forKey key: String) -> KeychainReadResult {
+        readForKeyInvokeCount += 1
+        return readResultOverride ?? (_data[key].map { .found($0) } ?? .notFound)
+    }
+
+    var setDropsData = false
     var setDataForKeyInvokeCount = 0
     var setDataForKeyWasCalled: ((Int) -> Void)?
     func set(_ data: Data, forKey key: String) {
-        _data[key] = data
+        if !setDropsData {
+            _data[key] = data
+        }
         setDataForKeyInvokeCount += 1
         setDataForKeyWasCalled?(setDataForKeyInvokeCount)
     }

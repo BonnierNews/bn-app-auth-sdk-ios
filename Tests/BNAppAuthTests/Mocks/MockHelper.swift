@@ -45,7 +45,8 @@ enum MockHelper {
     
     static func clientConfiguration(
         customScopes: Array<String>? = nil,
-        useMigration: Bool = true
+        useMigration: Bool = true,
+        keychainAccessGroup: String? = nil
     ) -> BNAppAuth.ClientConfiguration {
         BNAppAuth.ClientConfiguration(
             issuer: URL(string: "https://oidc-server-url")!,
@@ -54,7 +55,8 @@ enum MockHelper {
             loginRedirectURL: URL(string: "login-callback-url")!,
             logoutRedirectUrl: URL(string: "logout-callback-url")!,
             customScopes: customScopes,
-            useMigration: useMigration
+            useMigration: useMigration,
+            keychainAccessGroup: keychainAccessGroup
         )
     }
 }
