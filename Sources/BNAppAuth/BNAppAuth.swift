@@ -2,7 +2,6 @@ import AppAuth
 import UIKit
 
 
-
 public class BNAppAuth: NSObject {
     public static let shared = BNAppAuth()
     public static let defaultTransferTokenTimeout: TimeInterval = 2
@@ -57,40 +56,120 @@ public class BNAppAuth: NSObject {
         self.userDefaults = userDefaults
     }
 
-    private lazy var authState: OIDAuthState? = {
-        if let state = authStorage.getStoredState() {
-            state.stateChangeDelegate = self
-            currentToken = state.lastTokenResponse?.idToken
-            return state
+    // Loaded from storage on first use. configure(client:) unloads it when the keychain access group changes, so a
+    // read before configure doesn't pin the state from the wrong group for the rest of the process.
+    // stateLock guards isAuthStateLoaded, loadedAuthState and the load itself, so two threads never load two
+    // instances. It is never held while waiting for anything else, so it's safe to take on the main thread.
+    private let stateLock = NSLock()
+    private var isAuthStateLoaded = false
+    private var loadedAuthState: OIDAuthState?
+    // Group switches queued behind a running refresh, and whether setAuthState replaced the state while one was
+    // queued. That state was stored in the old group, so the switch must carry it over instead of reloading.
+    private var pendingAccessGroupSwitches = 0
+    private var isStateReplacedDuringPendingSwitch = false
+
+    private var authState: OIDAuthState? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if !isAuthStateLoaded {
+            loadedAuthState = loadStoredAuthState()
+            isAuthStateLoaded = true
         }
-        return nil
-    }() {
-        didSet {
-            if let authState {
-                authState.stateChangeDelegate = self
-                currentToken = authState.lastTokenResponse?.idToken
-                authStorage.store(authState)
-                onStateChangeListeners.forEach { listener in
-                    listener(authState.isAuthorized)
-                }
-            } else {
-                currentToken = nil
-                authStorage.delete()
-                onStateChangeListeners.forEach { listener in
-                    listener(false)
-                }
-            }
-        }
+        return loadedAuthState
+    }
+
+    private func loadStoredAuthState() -> OIDAuthState? {
+        guard let state = authStorage.getStoredState() else { return nil }
+        state.stateChangeDelegate = self
+        currentToken = state.lastTokenResponse?.idToken
+        return state
     }
 
     private var currentToken: String?
 
-    private func setAuthState(_ state: OIDAuthState?) {
-        authState = state
+    // The single place that replaces the state: it persists or clears it and notifies the listeners.
+    // A migration runs under tokenMutex like a refresh, so its result belongs to the group it started in and must
+    // not be carried into a group switch queued behind it.
+    private func setAuthState(_ state: OIDAuthState?, carriesIntoPendingSwitch: Bool = true) {
+        stateLock.lock()
+        loadedAuthState = state
+        isAuthStateLoaded = true
+        if carriesIntoPendingSwitch && pendingAccessGroupSwitches > 0 {
+            isStateReplacedDuringPendingSwitch = true
+        }
+        if let state {
+            state.stateChangeDelegate = self
+            currentToken = state.lastTokenResponse?.idToken
+            authStorage.store(state)
+        } else {
+            currentToken = nil
+            authStorage.delete()
+        }
+        stateLock.unlock()
+
+        // Outside the lock, so a listener can read isAuthorized.
+        let isAuthorized = state?.isAuthorized ?? false
+        onStateChangeListeners.forEach { listener in
+            listener(isAuthorized)
+        }
+    }
+
+    private func switchAccessGroup(to accessGroup: String?, wasDeferred: Bool = false) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        authStorage.useAccessGroup(accessGroup)
+        if wasDeferred {
+            pendingAccessGroupSwitches -= 1
+        }
+        if isStateReplacedDuringPendingSwitch {
+            // A login or logout since configure(client:) is the newest state, so it goes into the new group as well.
+            if let loadedAuthState {
+                authStorage.store(loadedAuthState)
+            } else {
+                authStorage.delete()
+            }
+            if pendingAccessGroupSwitches == 0 {
+                isStateReplacedDuringPendingSwitch = false
+            }
+            return
+        }
+        isAuthStateLoaded = false
+        loadedAuthState = nil
+        currentToken = nil
+    }
+
+    // A switch queued earlier must not run after a newer one, so once one is queued, the rest queue behind it.
+    private func beginImmediateAccessGroupSwitch() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard pendingAccessGroupSwitches == 0, tokenMutex.try() else {
+            pendingAccessGroupSwitches += 1
+            return false
+        }
+        return true
     }
 
     public func configure(client: ClientConfiguration) {
+        let accessGroupChanged = self.client == nil || self.client?.keychainAccessGroup != client.keychainAccessGroup
         self.client = client
+        if accessGroupChanged {
+            // A refresh holds tokenMutex while it waits for AppAuth's callback on the main queue, so blocking on it
+            // here could deadlock. The refresh stores its result through didChange(_:) into the storage it was
+            // loaded from, so switch the group and unload together: now if no refresh runs, else right after it.
+            // A login or logout in between is carried into the new group by switchAccessGroup.
+            let accessGroup = client.keychainAccessGroup
+            if beginImmediateAccessGroupSwitch() {
+                switchAccessGroup(to: accessGroup)
+                tokenMutex.unlock()
+            } else {
+                isolationQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.tokenMutex.lock()
+                    defer { self.tokenMutex.unlock() }
+                    self.switchAccessGroup(to: accessGroup, wasDeferred: true)
+                }
+            }
+        }
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = 5
         sessionConfig.timeoutIntervalForResource = 5
@@ -99,6 +178,11 @@ public class BNAppAuth: NSObject {
 
     public var isAuthorized: Bool {
         authState?.isAuthorized == true
+    }
+
+    /// Where the stored login is. `nil` while the keychain is locked.
+    public var keychainStorageLocation: KeychainStorageLocation? {
+        authStorage.storageLocation
     }
 
     public func createAccount(locale: String? = nil, consentId: String? = nil, completion: ((Result<Void,Error>) -> Void)?) {
@@ -281,7 +365,7 @@ public class BNAppAuth: NSObject {
 
                 let success = self.performSilentExchangeSync(oldIdToken: currentToken)
                 if !success {
-                    self.clearState()
+                    self.setAuthState(nil, carriesIntoPendingSwitch: false)
                     completion(.failure(BNAppAuthError.oidcCallbackFailedWithUnknownError))
                     return
                 }
@@ -365,7 +449,7 @@ public class BNAppAuth: NSObject {
 
         var success = false
         let sema = DispatchSemaphore(value: 0)
-        exchangeIdToken(oldIdToken: oldIdToken, newExchangeEndpoint: exchangeEndpoint) { result in
+        exchangeIdToken(oldIdToken: oldIdToken, newExchangeEndpoint: exchangeEndpoint, carriesIntoPendingSwitch: false) { result in
             switch result {
             case .success(let token):
                 success = token != nil
@@ -432,6 +516,20 @@ public class BNAppAuth: NSObject {
     public func exchangeIdToken(
         oldIdToken: String,
         newExchangeEndpoint: URL,
+        completion: @escaping (Result<String?,Error>) -> Void
+    ) {
+        exchangeIdToken(
+            oldIdToken: oldIdToken,
+            newExchangeEndpoint: newExchangeEndpoint,
+            carriesIntoPendingSwitch: true,
+            completion: completion
+        )
+    }
+
+    private func exchangeIdToken(
+        oldIdToken: String,
+        newExchangeEndpoint: URL,
+        carriesIntoPendingSwitch: Bool,
         completion: @escaping (Result<String?,Error>) -> Void
     ) {
         guard let client = client else {
@@ -516,13 +614,12 @@ public class BNAppAuth: NSObject {
                     tokenResponse: tokenResponse
                 )
 
-                self.setAuthState(ordinaryState)
+                self.setAuthState(ordinaryState, carriesIntoPendingSwitch: carriesIntoPendingSwitch)
                 authState?.update(with: tokenResponse, error: nil)
                 completion(.success(self.currentToken))
             }
         }
     }
-
 
     /// Exchanges the user's access token for a short-lived session transfer token that logs the user in on the
     /// site at `resource`, the https url the app is about to open. Returns nil when no token can be issued right

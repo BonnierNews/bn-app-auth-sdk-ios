@@ -92,6 +92,7 @@ The [example app](#example-app) reads its client configuration from `Example.xcc
 | `customScopes` | `nil` | Extra scopes besides `openid`. Add `old_bnidtoken` to also get the legacy `bnIdToken`. |
 | `isDebuggable` | `false` | Kept for parity with the Android SDK. It has no effect on iOS. |
 | `useMigration` | `false` | Moves logged-in users from the old `/oidc` issuer to `/oauth`. See [Migrating from /oidc to /oauth](#migrating-from-oidc-to-oauth). |
+| `keychainAccessGroup` | `nil` | An app group to store the login in, such as `group.com.example.app`, so it survives an App Store transfer to another team. See [Keeping the login through an App Store transfer](#keeping-the-login-through-an-app-store-transfer). |
 
 All requests to id-service time out after 5 seconds.
 
@@ -185,8 +186,26 @@ The token lives for 180 seconds and works once, so ask for a new one every time 
 | `addOnStateChangeListener(_:)` | Calls the listener with the new `isAuthorized` value whenever the state changes. |
 | `clearState()` | Removes the stored state, which logs the user out locally without contacting id-service. |
 | `releaseResources()` | Does nothing on iOS. It exists for parity with the Android SDK. |
+| `keychainStorageLocation` | Where the stored login is: `.appGroup`, `.defaultGroupOnly` or `.none`. `nil` while the keychain is locked. |
 
-The state is stored in the Keychain.
+The state is stored in the Keychain, readable after the device's first unlock.
+
+## Keeping the login through an App Store transfer
+
+By default the login is stored in the app's default keychain access group, which carries the Team ID as a prefix. When an app is transferred to another App Store team, the first build from the new team can't read it, and every user is logged out. App Store Connect warns about this as ITMS-90076.
+
+An app group has no Team ID in its name, and it can be registered to the new team after the transfer. With `keychainAccessGroup` set to one of the app's app groups:
+
+- the login is read from and written to that group;
+- the first read finds no login in the group, copies the login from the default group into it and records that in `UserDefaults`. Once the group write is confirmed, the default-group item is deleted, and after that the default group is never read again;
+- while the keychain is locked, nothing is copied and the next read tries again;
+- if the app can't use the group, for example because the entitlement is missing, the login is read from and written to the default group as before. A failed write to the group also undoes the record, so the next read copies the newest login again;
+- once the login is in the group, a failed read of the group is treated like a locked keychain, and the older default-group item is not used;
+- `logout` and `clearState()` delete the login from both groups. If a delete fails, the login is treated as logged out and the delete is tried again on the next read.
+
+The app must have the group in its `com.apple.security.application-groups` entitlement, and the access group is set through `configure(client:)`. A login read before `configure(client:)` is read again from the group once it is set. If a token refresh is running at that moment, it is read again right after the refresh.
+
+Before an app is transferred, release a version from the old team with `keychainAccessGroup` set, so the login is copied when users open it. After the transfer, delete the app group in the old team and register it in the new one. Users who never opened that version are still logged out.
 
 ## Migrating from /oidc to /oauth
 

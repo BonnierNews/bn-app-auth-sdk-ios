@@ -11,7 +11,7 @@ final class auth_storageTests: XCTestCase {
         super.setUp()
         
         keychainWrapperMock = KeychainWrapperMock()
-        sut = AuthStorage(keychain: keychainWrapperMock)
+        sut = AuthStorage(keychain: keychainWrapperMock, userDefaults: UserDefaultsMock())
     }
         
     override func tearDownWithError() throws {
