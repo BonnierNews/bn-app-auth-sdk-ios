@@ -181,6 +181,23 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         XCTAssertNotNil(storedState())
     }
 
+    func testStore_whenAFailedWriteLeavesAnOlderGroupLogin_keepsTheNewLogin() {
+        sut.useAccessGroup(group)
+        userDefaults.set(group, forKey: copiedKey)
+        groupKeychain._data[key] = Data("older login".utf8)
+        groupKeychain.setDropsData = true
+
+        sut.store(plainState())
+        let newLogin = defaultKeychain._data[key]
+        XCTAssertNotNil(newLogin)
+        XCTAssertNil(groupKeychain._data[key])
+        XCTAssertNil(userDefaults.object(forKey: copiedKey))
+
+        groupKeychain.setDropsData = false
+        XCTAssertNotNil(storedState())
+        XCTAssertEqual(groupKeychain._data[key], newLogin)
+    }
+
     func testStore_afterAFallback_copiesTheNewestLoginOnceTheGroupWorks() {
         sut.useAccessGroup(group)
         userDefaults.set(group, forKey: copiedKey)

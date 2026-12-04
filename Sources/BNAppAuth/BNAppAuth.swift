@@ -2,7 +2,6 @@ import AppAuth
 import UIKit
 
 
-
 public class BNAppAuth: NSObject {
     public static let shared = BNAppAuth()
     public static let defaultTransferTokenTimeout: TimeInterval = 2
@@ -106,8 +105,9 @@ public class BNAppAuth: NSObject {
         }
     }
 
-    private func unloadAuthState() {
+    private func switchAccessGroup(to accessGroup: String?) {
         stateLock.lock()
+        authStorage.useAccessGroup(accessGroup)
         isAuthStateLoaded = false
         loadedAuthState = nil
         currentToken = nil
@@ -115,22 +115,22 @@ public class BNAppAuth: NSObject {
     }
 
     public func configure(client: ClientConfiguration) {
-        let accessGroupChanged = self.client?.keychainAccessGroup != client.keychainAccessGroup
+        let accessGroupChanged = self.client == nil || self.client?.keychainAccessGroup != client.keychainAccessGroup
         self.client = client
-        authStorage.useAccessGroup(client.keychainAccessGroup)
         if accessGroupChanged {
             // A refresh holds tokenMutex while it waits for AppAuth's callback on the main queue, so blocking on it
-            // here could deadlock. Unloading during a refresh would also drop the refreshed tokens, because
-            // didChange(_:) only stores the current instance. So unload now if no refresh runs, else right after it.
+            // here could deadlock. The refresh stores its result through didChange(_:) into the storage it was
+            // loaded from, so switch the group and unload together: now if no refresh runs, else right after it.
+            let accessGroup = client.keychainAccessGroup
             if tokenMutex.try() {
-                unloadAuthState()
+                switchAccessGroup(to: accessGroup)
                 tokenMutex.unlock()
             } else {
                 isolationQueue.async { [weak self] in
                     guard let self else { return }
                     self.tokenMutex.lock()
                     defer { self.tokenMutex.unlock() }
-                    self.unloadAuthState()
+                    self.switchAccessGroup(to: accessGroup)
                 }
             }
         }
@@ -570,7 +570,6 @@ public class BNAppAuth: NSObject {
             }
         }
     }
-
 
     /// Exchanges the user's access token for a short-lived session transfer token that logs the user in on the
     /// site at `resource`, the https url the app is about to open. Returns nil when no token can be issued right

@@ -63,13 +63,15 @@ internal class AuthStorage: AuthStoraging {
                 return
             }
             groupKeychain.set(stateData, forKey: key)
-            if case .found = groupKeychain.read(forKey: key) {
+            // A failed write can leave an older login in the group, so only this login counts as stored.
+            if groupKeychain.read(forKey: key) == .found(stateData) {
                 markCopiedToAccessGroup()
                 deleteCopiesOutsideAccessGroup()
                 clearDeletePendingIfStored(stateData, in: groupKeychain)
             } else {
                 // A group the app isn't entitled to would otherwise drop the login on the next launch. The default
                 // group now holds the newest login, so reads must go back to it until a group write succeeds.
+                groupKeychain.delete(forKey: key)
                 keychain.set(stateData, forKey: key)
                 clearCopiedToAccessGroup()
                 clearDeletePendingIfStored(stateData, in: keychain)
@@ -145,7 +147,7 @@ internal class AuthStorage: AuthStoraging {
         switch keychain.read(forKey: key) {
             case let .found(data):
                 groupKeychain.set(data, forKey: key)
-                if case .found = groupKeychain.read(forKey: key) {
+                if groupKeychain.read(forKey: key) == .found(data) {
                     markCopiedToAccessGroup()
                     deleteCopiesOutsideAccessGroup()
                 }

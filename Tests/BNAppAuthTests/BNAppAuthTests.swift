@@ -355,6 +355,34 @@ final class bn_app_authTests: XCTestCase {
         XCTAssertTrue(reloadedState.stateChangeDelegate === sut)
     }
 
+    func testConfigure_withANewAccessGroupDuringARefresh_shouldSwitchStorageOnlyAfterIt() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        let refreshingState = MockHelper.authStateMock()
+        authStorageMock._storedState = refreshingState
+        let expectation = XCTestExpectation(description: "Refresh completes")
+        var groupDuringRefresh: String??
+
+        refreshingState.performActionBeforeCompletion = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+                groupDuringRefresh = self.authStorageMock.useAccessGroupLastValue
+            }
+        }
+        sut.getIdToken(forceRefresh: true) { _ in
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2)
+        refreshingState.performActionBeforeCompletion = nil
+
+        let afterRefresh = XCTestExpectation(description: "Storage switched after the refresh")
+        sut.getIdToken { _ in
+            afterRefresh.fulfill()
+        }
+        wait(for: [afterRefresh], timeout: 2)
+        XCTAssertEqual(groupDuringRefresh, .some(nil))
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+    }
+
     func testKeychainStorageLocation_shouldComeFromStorage() throws {
         authStorageMock.storageLocationReturnValue = .appGroup
         XCTAssertEqual(sut.keychainStorageLocation, .appGroup)
