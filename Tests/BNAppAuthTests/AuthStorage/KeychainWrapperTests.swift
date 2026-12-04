@@ -108,6 +108,28 @@ final class keychain_wrapperTests: XCTestCase {
         XCTAssertEqual(sut.read(forKey: "test-key"), .failed(errSecMissingEntitlement))
     }
 
+    func testAccessGroups_shouldListTheGroupOfEveryMatchingItem() {
+        var query: [String: Any] = [:]
+        sut = KeychainWrapper(
+            copyFunction: { cfQuery, result in
+                query = cfQuery as? [String: Any] ?? [:]
+                result?.pointee = [
+                    [kSecAttrAccessGroup as String: "TEAMID.app"],
+                    [kSecAttrAccessGroup as String: "group.test"]
+                ] as CFArray
+                return errSecSuccess
+            }
+        )
+        XCTAssertEqual(sut.accessGroups(forKey: "test-key"), ["TEAMID.app", "group.test"])
+        XCTAssertEqual(query[kSecMatchLimit as String] as? String, kSecMatchLimitAll as String)
+        XCTAssertNil(query[kSecReturnData as String])
+    }
+
+    func testAccessGroups_withNoItem_shouldBeEmpty() {
+        securityMock.SecItemCopyMatchingReturnValue = errSecItemNotFound
+        XCTAssertEqual(sut.accessGroups(forKey: "test-key"), [])
+    }
+
     private func recordingWrapper(accessGroup: String?, record: @escaping ([String: Any]) -> Void) -> KeychainWrapper {
         KeychainWrapper(
             accessGroup: accessGroup,

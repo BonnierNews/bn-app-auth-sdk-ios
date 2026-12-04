@@ -327,6 +327,34 @@ final class bn_app_authTests: XCTestCase {
         XCTAssertFalse(sut.isAuthorized)
     }
 
+    func testConfigure_withANewAccessGroupDuringARefresh_shouldNotBlockAndReloadAfterIt() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        let refreshingState = MockHelper.authStateMock()
+        authStorageMock._storedState = refreshingState
+        let reloadedState = MockHelper.authStateMock()
+        let expectation = XCTestExpectation(description: "Refresh completes")
+
+        // AppAuth delivers the refresh on the main queue while getIdToken holds tokenMutex, so configure must not
+        // wait for that lock on main.
+        refreshingState.performActionBeforeCompletion = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.authStorageMock._storedState = reloadedState
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+            }
+        }
+        sut.getIdToken(forceRefresh: true) { _ in
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2)
+
+        let reloaded = XCTestExpectation(description: "State reloaded after the refresh")
+        sut.getIdToken { _ in
+            reloaded.fulfill()
+        }
+        wait(for: [reloaded], timeout: 2)
+        XCTAssertTrue(reloadedState.stateChangeDelegate === sut)
+    }
+
     func testKeychainStorageLocation_shouldComeFromStorage() throws {
         authStorageMock.storageLocationReturnValue = .appGroup
         XCTAssertEqual(sut.keychainStorageLocation, .appGroup)

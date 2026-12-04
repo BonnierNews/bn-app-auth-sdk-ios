@@ -20,6 +20,12 @@ class KeychainWrapperMock: KeychainWrapping {
         return readResultOverride ?? (_data[key].map { .found($0) } ?? .notFound)
     }
 
+    // The access group items in this mock report, as a real keychain does from kSecAttrAccessGroup.
+    var accessGroupName = "TEAMID.se.bonniernews.default"
+    func accessGroups(forKey key: String) -> [String] {
+        _data[key] == nil ? [] : [accessGroupName]
+    }
+
     var setDropsData = false
     var setDataForKeyInvokeCount = 0
     var setDataForKeyWasCalled: ((Int) -> Void)?
@@ -33,8 +39,11 @@ class KeychainWrapperMock: KeychainWrapping {
     
     var deleteForKeyInvokeCount = 0
     var deleteForKeyWasCalled: ((Int) -> Void)?
+    var deleteFails = false
     func delete(forKey key: String) {
-        _data[key] = nil
+        if !deleteFails {
+            _data[key] = nil
+        }
         deleteForKeyInvokeCount += 1
         deleteForKeyWasCalled?(deleteForKeyInvokeCount)
     }

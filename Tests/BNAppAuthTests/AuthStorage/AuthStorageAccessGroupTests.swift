@@ -7,6 +7,7 @@ final class AuthStorageAccessGroupTests: XCTestCase {
     private let key = AuthStorage.Constants.keychainAuthStateKey
     private let group = "group.se.bonniernews.test"
     private let copiedKey = UserDefaultsKeys.BnKeychainCopiedToAccessGroup.rawValue
+    private let deletePendingKey = UserDefaultsKeys.BnKeychainDeletePending.rawValue
 
     var sut: AuthStorage!
     var defaultKeychain: KeychainWrapperMock!
@@ -20,7 +21,14 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         groupKeychain = KeychainWrapperMock()
         userDefaults = UserDefaultsMock()
         let groupKeychain = groupKeychain!
-        sut = AuthStorage(keychain: defaultKeychain, makeGroupKeychain: { _ in groupKeychain }, userDefaults: userDefaults)
+        let defaultKeychain = defaultKeychain!
+        let group = group
+        // Any other group stands in for the default group, as a real keychain query naming it would.
+        sut = AuthStorage(
+            keychain: defaultKeychain,
+            makeGroupKeychain: { $0 == group ? groupKeychain : defaultKeychain },
+            userDefaults: userDefaults
+        )
         let state = OIDAuthState(authorizationResponse: MockHelper.authStateMock().lastAuthorizationResponse)
         stateData = try NSKeyedArchiver.archivedData(withRootObject: state, requiringSecureCoding: false)
     }
@@ -60,13 +68,13 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         XCTAssertEqual(defaultKeychain.readForKeyInvokeCount, 0)
     }
 
-    func testCopy_copiesTheDefaultGroupItemAndKeepsIt() {
+    func testCopy_copiesTheDefaultGroupItemAndDeletesIt() {
         sut.useAccessGroup(group)
         defaultKeychain._data[key] = stateData
 
         XCTAssertNotNil(storedState())
         XCTAssertEqual(groupKeychain._data[key], stateData)
-        XCTAssertEqual(defaultKeychain._data[key], stateData)
+        XCTAssertNil(defaultKeychain._data[key])
         XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
     }
 
@@ -121,6 +129,7 @@ final class AuthStorageAccessGroupTests: XCTestCase {
 
         XCTAssertNotNil(storedState())
         XCTAssertNil(userDefaults.object(forKey: copiedKey))
+        XCTAssertEqual(defaultKeychain._data[key], stateData)
     }
 
     func testFailingGroup_fallsBackToTheDefaultGroup() {
@@ -183,6 +192,19 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         XCTAssertNotNil(storedState())
         XCTAssertEqual(groupKeychain._data[key], fallbackData)
         XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
+        XCTAssertNil(defaultKeychain._data[key])
+    }
+
+    func testStore_afterAFallback_deletesTheDefaultGroupCopyOnceTheGroupWriteWorks() {
+        sut.useAccessGroup(group)
+        groupKeychain.setDropsData = true
+        sut.store(plainState())
+        XCTAssertNotNil(defaultKeychain._data[key])
+
+        groupKeychain.setDropsData = false
+        sut.store(plainState())
+        XCTAssertNotNil(groupKeychain._data[key])
+        XCTAssertNil(defaultKeychain._data[key])
     }
 
     func testDelete_removesBothGroupsAndKeepsTheOldLoginFromComingBack() {
@@ -209,6 +231,42 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
     }
 
+    func testDelete_whenTheGroupDeleteFails_keepsTheUserLoggedOutAndRetries() {
+        sut.useAccessGroup(group)
+        groupKeychain._data[key] = stateData
+        groupKeychain.deleteFails = true
+
+        sut.delete()
+        XCTAssertNotNil(groupKeychain._data[key])
+        XCTAssertNil(storedState())
+        XCTAssertEqual(sut.storageLocation, KeychainStorageLocation.none)
+
+        groupKeychain.deleteFails = false
+        XCTAssertNil(storedState())
+        XCTAssertNil(groupKeychain._data[key])
+        XCTAssertNil(userDefaults.object(forKey: deletePendingKey))
+    }
+
+    func testDelete_whenTheDefaultGroupDeleteFails_keepsTheUserLoggedOut() {
+        defaultKeychain._data[key] = stateData
+        defaultKeychain.deleteFails = true
+
+        sut.delete()
+        XCTAssertNil(storedState())
+        XCTAssertEqual(userDefaults.object(forKey: deletePendingKey) as? Bool, true)
+    }
+
+    func testStore_afterAFailedDelete_returnsTheNewLogin() {
+        sut.useAccessGroup(group)
+        groupKeychain._data[key] = stateData
+        groupKeychain.deleteFails = true
+        sut.delete()
+
+        sut.store(plainState())
+        XCTAssertNil(userDefaults.object(forKey: deletePendingKey))
+        XCTAssertNotNil(storedState())
+    }
+
     // MARK: Storage location
 
     func testStorageLocation() {
@@ -222,6 +280,19 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         XCTAssertEqual(sut.storageLocation, .appGroup)
 
         groupKeychain.readResultOverride = .locked
+        XCTAssertNil(sut.storageLocation)
+    }
+
+    func testStorageLocation_afterTheCopy_agreesWithGetStoredState() {
+        sut.useAccessGroup(group)
+        userDefaults.set(group, forKey: copiedKey)
+        defaultKeychain._data[key] = stateData
+
+        XCTAssertNil(storedState())
+        XCTAssertEqual(sut.storageLocation, KeychainStorageLocation.none)
+
+        groupKeychain.readResultOverride = .failed(errSecNotAvailable)
+        XCTAssertNil(storedState())
         XCTAssertNil(sut.storageLocation)
     }
 }

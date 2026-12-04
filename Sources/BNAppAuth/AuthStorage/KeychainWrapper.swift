@@ -13,12 +13,16 @@ public protocol KeychainWrapping {
     func set(_ data: Data, forKey key: String)
     func delete(forKey key: String)
     func read(forKey key: String) -> KeychainReadResult
+    /// The access groups that hold an item for `key`, among the groups this wrapper's queries can reach.
+    func accessGroups(forKey key: String) -> [String]
 }
 
 public extension KeychainWrapping {
     func read(forKey key: String) -> KeychainReadResult {
         data(forKey: key).map { .found($0) } ?? .notFound
     }
+
+    func accessGroups(forKey key: String) -> [String] { [] }
 }
 
 internal class KeychainWrapper: KeychainWrapping {
@@ -87,6 +91,23 @@ internal class KeychainWrapper: KeychainWrapping {
                 Logger.keychain.debug("Failed to retrieve keychain data for key: %@, with error: %@", key, status.description)
                 return .failed(status)
         }
+    }
+
+    func accessGroups(forKey key: String) -> [String] {
+        var keychainQuery = baseQuery(forKey: key)
+        keychainQuery[kSecMatchLimit as String] = kSecMatchLimitAll
+        keychainQuery[kSecReturnAttributes as String] = kCFBooleanTrue!
+
+        var retrievedItems: AnyObject?
+
+        let status = copyFunction(keychainQuery as CFDictionary, &retrievedItems)
+        guard status == errSecSuccess, let items = retrievedItems as? [[String: Any]] else {
+            if status != errSecItemNotFound {
+                Logger.keychain.debug("Failed to list access groups for key: %@, with error: %@", key, status.description)
+            }
+            return []
+        }
+        return items.compactMap { $0[kSecAttrAccessGroup as String] as? String }
     }
 
     // Without kSecAttrAccessGroup a query matches the item in every group the app can access.

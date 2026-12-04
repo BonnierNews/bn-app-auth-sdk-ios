@@ -29,6 +29,7 @@ internal class AuthStorage: AuthStoraging {
     private let lock = NSLock()
     private var accessGroup: String?
     private var groupKeychain: KeychainWrapping?
+    private let key = Constants.keychainAuthStateKey
 
     init(
         keychain: KeychainWrapping? = nil,
@@ -57,25 +58,28 @@ internal class AuthStorage: AuthStoraging {
         }
         synchronized {
             guard let groupKeychain else {
-                keychain.set(stateData, forKey: Constants.keychainAuthStateKey)
+                keychain.set(stateData, forKey: key)
+                clearDeletePendingIfStored(stateData, in: keychain)
                 return
             }
-            groupKeychain.set(stateData, forKey: Constants.keychainAuthStateKey)
-            if case .found = groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
+            groupKeychain.set(stateData, forKey: key)
+            if case .found = groupKeychain.read(forKey: key) {
                 markCopiedToAccessGroup()
+                deleteCopiesOutsideAccessGroup()
+                clearDeletePendingIfStored(stateData, in: groupKeychain)
             } else {
                 // A group the app isn't entitled to would otherwise drop the login on the next launch. The default
                 // group now holds the newest login, so reads must go back to it until a group write succeeds.
-                keychain.set(stateData, forKey: Constants.keychainAuthStateKey)
+                keychain.set(stateData, forKey: key)
                 clearCopiedToAccessGroup()
+                clearDeletePendingIfStored(stateData, in: keychain)
             }
         }
     }
 
     public func delete() {
         synchronized {
-            groupKeychain?.delete(forKey: Constants.keychainAuthStateKey)
-            keychain.delete(forKey: Constants.keychainAuthStateKey)
+            deleteEverywhere()
             if groupKeychain != nil {
                 markCopiedToAccessGroup()
             }
@@ -86,18 +90,24 @@ internal class AuthStorage: AuthStoraging {
         synchronized { currentStorageLocation() }
     }
 
+    // Mirrors stateData(): reports where getStoredState() finds the login, or nil when it can't tell.
     private func currentStorageLocation() -> KeychainStorageLocation? {
+        if isDeletePending {
+            return KeychainStorageLocation.none
+        }
         if let groupKeychain {
-            switch groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
+            switch groupKeychain.read(forKey: key) {
                 case .found:
                     return .appGroup
                 case .locked:
                     return nil
-                case .notFound, .failed:
-                    break
+                case .failed:
+                    if hasCopiedToAccessGroup { return nil }
+                case .notFound:
+                    if hasCopiedToAccessGroup { return KeychainStorageLocation.none }
             }
         }
-        switch keychain.read(forKey: Constants.keychainAuthStateKey) {
+        switch keychain.read(forKey: key) {
             case .found:
                 return .defaultGroupOnly
             case .locked:
@@ -108,10 +118,15 @@ internal class AuthStorage: AuthStoraging {
     }
 
     private func stateData() -> Data? {
-        guard let groupKeychain else {
-            return keychain.data(forKey: Constants.keychainAuthStateKey)
+        if isDeletePending {
+            // A logout couldn't delete the login, so don't let it come back. Try again instead.
+            deleteEverywhere()
+            return nil
         }
-        switch groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
+        guard let groupKeychain else {
+            return keychain.data(forKey: key)
+        }
+        switch groupKeychain.read(forKey: key) {
             case let .found(data):
                 return data
             case .locked:
@@ -119,20 +134,20 @@ internal class AuthStorage: AuthStoraging {
             case .failed:
                 // Once the login is in the group, the default-group item is an old copy whose refresh token may be
                 // spent, so treat a failed group read like a locked keychain.
-                return hasCopiedToAccessGroup ? nil : keychain.data(forKey: Constants.keychainAuthStateKey)
+                return hasCopiedToAccessGroup ? nil : keychain.data(forKey: key)
             case .notFound:
                 return hasCopiedToAccessGroup ? nil : copyFromDefaultGroup(into: groupKeychain)
         }
     }
 
-    // The default-group item stays in place: it's the only copy until the group write is confirmed, and after an
-    // App Store transfer the new team can't read it anyway.
+    // The default-group item is only deleted once the group write is confirmed, since until then it's the only copy.
     private func copyFromDefaultGroup(into groupKeychain: KeychainWrapping) -> Data? {
-        switch keychain.read(forKey: Constants.keychainAuthStateKey) {
+        switch keychain.read(forKey: key) {
             case let .found(data):
-                groupKeychain.set(data, forKey: Constants.keychainAuthStateKey)
-                if case .found = groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
+                groupKeychain.set(data, forKey: key)
+                if case .found = groupKeychain.read(forKey: key) {
                     markCopiedToAccessGroup()
+                    deleteCopiesOutsideAccessGroup()
                 }
                 return data
             case .notFound:
@@ -141,6 +156,39 @@ internal class AuthStorage: AuthStoraging {
             case .locked, .failed:
                 return nil
         }
+    }
+
+    // Once the group holds the newest login, older copies in other groups must go. A query that names no group, as
+    // before configure(client:) or after keychainAccessGroup is removed again, matches every group and could
+    // otherwise return one of them, with a refresh token that may be spent.
+    private func deleteCopiesOutsideAccessGroup() {
+        guard let accessGroup else { return }
+        for otherGroup in Set(keychain.accessGroups(forKey: key)) where otherGroup != accessGroup {
+            makeGroupKeychain(otherGroup).delete(forKey: key)
+        }
+    }
+
+    // Records a failed delete, so the next read tries again instead of returning the logged-out login.
+    private func deleteEverywhere() {
+        groupKeychain?.delete(forKey: key)
+        keychain.delete(forKey: key)
+        let groupIsEmpty = groupKeychain.map { $0.read(forKey: key) == .notFound } ?? true
+        let defaultIsEmpty = keychain.read(forKey: key) == .notFound
+        if groupIsEmpty && defaultIsEmpty {
+            userDefaults.removeObject(forKey: UserDefaultsKeys.BnKeychainDeletePending.rawValue)
+        } else {
+            userDefaults.set(true, forKey: UserDefaultsKeys.BnKeychainDeletePending.rawValue)
+        }
+    }
+
+    private var isDeletePending: Bool {
+        userDefaults.object(forKey: UserDefaultsKeys.BnKeychainDeletePending.rawValue) as? Bool == true
+    }
+
+    // A new login replaces the one a failed delete left, but only once it's really stored.
+    private func clearDeletePendingIfStored(_ stateData: Data, in keychain: KeychainWrapping) {
+        guard isDeletePending, keychain.read(forKey: key) == .found(stateData) else { return }
+        userDefaults.removeObject(forKey: UserDefaultsKeys.BnKeychainDeletePending.rawValue)
     }
 
     private var hasCopiedToAccessGroup: Bool {

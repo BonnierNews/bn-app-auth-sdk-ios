@@ -59,35 +59,20 @@ public class BNAppAuth: NSObject {
 
     // Loaded from storage on first use. configure(client:) unloads it when the keychain access group changes, so a
     // read before configure doesn't pin the state from the wrong group for the rest of the process.
+    // stateLock guards isAuthStateLoaded, loadedAuthState and the load itself, so two threads never load two
+    // instances. It is never held while waiting for anything else, so it's safe to take on the main thread.
+    private let stateLock = NSLock()
     private var isAuthStateLoaded = false
     private var loadedAuthState: OIDAuthState?
 
     private var authState: OIDAuthState? {
-        get {
-            if !isAuthStateLoaded {
-                loadedAuthState = loadStoredAuthState()
-                isAuthStateLoaded = true
-            }
-            return loadedAuthState
-        }
-        set {
-            loadedAuthState = newValue
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if !isAuthStateLoaded {
+            loadedAuthState = loadStoredAuthState()
             isAuthStateLoaded = true
-            if let authState = newValue {
-                authState.stateChangeDelegate = self
-                currentToken = authState.lastTokenResponse?.idToken
-                authStorage.store(authState)
-                onStateChangeListeners.forEach { listener in
-                    listener(authState.isAuthorized)
-                }
-            } else {
-                currentToken = nil
-                authStorage.delete()
-                onStateChangeListeners.forEach { listener in
-                    listener(false)
-                }
-            }
         }
+        return loadedAuthState
     }
 
     private func loadStoredAuthState() -> OIDAuthState? {
@@ -99,8 +84,34 @@ public class BNAppAuth: NSObject {
 
     private var currentToken: String?
 
+    // The single place that replaces the state: it persists or clears it and notifies the listeners.
     private func setAuthState(_ state: OIDAuthState?) {
-        authState = state
+        stateLock.lock()
+        loadedAuthState = state
+        isAuthStateLoaded = true
+        if let state {
+            state.stateChangeDelegate = self
+            currentToken = state.lastTokenResponse?.idToken
+            authStorage.store(state)
+        } else {
+            currentToken = nil
+            authStorage.delete()
+        }
+        stateLock.unlock()
+
+        // Outside the lock, so a listener can read isAuthorized.
+        let isAuthorized = state?.isAuthorized ?? false
+        onStateChangeListeners.forEach { listener in
+            listener(isAuthorized)
+        }
+    }
+
+    private func unloadAuthState() {
+        stateLock.lock()
+        isAuthStateLoaded = false
+        loadedAuthState = nil
+        currentToken = nil
+        stateLock.unlock()
     }
 
     public func configure(client: ClientConfiguration) {
@@ -108,11 +119,20 @@ public class BNAppAuth: NSObject {
         self.client = client
         authStorage.useAccessGroup(client.keychainAccessGroup)
         if accessGroupChanged {
-            tokenMutex.lock()
-            isAuthStateLoaded = false
-            loadedAuthState = nil
-            currentToken = nil
-            tokenMutex.unlock()
+            // A refresh holds tokenMutex while it waits for AppAuth's callback on the main queue, so blocking on it
+            // here could deadlock. Unloading during a refresh would also drop the refreshed tokens, because
+            // didChange(_:) only stores the current instance. So unload now if no refresh runs, else right after it.
+            if tokenMutex.try() {
+                unloadAuthState()
+                tokenMutex.unlock()
+            } else {
+                isolationQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.tokenMutex.lock()
+                    defer { self.tokenMutex.unlock() }
+                    self.unloadAuthState()
+                }
+            }
         }
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = 5
