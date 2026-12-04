@@ -63,6 +63,10 @@ public class BNAppAuth: NSObject {
     private let stateLock = NSLock()
     private var isAuthStateLoaded = false
     private var loadedAuthState: OIDAuthState?
+    // Group switches queued behind a running refresh, and whether setAuthState replaced the state while one was
+    // queued. That state was stored in the old group, so the switch must carry it over instead of reloading.
+    private var pendingAccessGroupSwitches = 0
+    private var isStateReplacedDuringPendingSwitch = false
 
     private var authState: OIDAuthState? {
         stateLock.lock()
@@ -88,6 +92,9 @@ public class BNAppAuth: NSObject {
         stateLock.lock()
         loadedAuthState = state
         isAuthStateLoaded = true
+        if pendingAccessGroupSwitches > 0 {
+            isStateReplacedDuringPendingSwitch = true
+        }
         if let state {
             state.stateChangeDelegate = self
             currentToken = state.lastTokenResponse?.idToken
@@ -105,13 +112,39 @@ public class BNAppAuth: NSObject {
         }
     }
 
-    private func switchAccessGroup(to accessGroup: String?) {
+    private func switchAccessGroup(to accessGroup: String?, wasDeferred: Bool = false) {
         stateLock.lock()
+        defer { stateLock.unlock() }
         authStorage.useAccessGroup(accessGroup)
+        if wasDeferred {
+            pendingAccessGroupSwitches -= 1
+        }
+        if isStateReplacedDuringPendingSwitch {
+            // A login or logout since configure(client:) is the newest state, so it goes into the new group as well.
+            if let loadedAuthState {
+                authStorage.store(loadedAuthState)
+            } else {
+                authStorage.delete()
+            }
+            if pendingAccessGroupSwitches == 0 {
+                isStateReplacedDuringPendingSwitch = false
+            }
+            return
+        }
         isAuthStateLoaded = false
         loadedAuthState = nil
         currentToken = nil
-        stateLock.unlock()
+    }
+
+    // A switch queued earlier must not run after a newer one, so once one is queued, the rest queue behind it.
+    private func beginImmediateAccessGroupSwitch() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard pendingAccessGroupSwitches == 0, tokenMutex.try() else {
+            pendingAccessGroupSwitches += 1
+            return false
+        }
+        return true
     }
 
     public func configure(client: ClientConfiguration) {
@@ -121,8 +154,9 @@ public class BNAppAuth: NSObject {
             // A refresh holds tokenMutex while it waits for AppAuth's callback on the main queue, so blocking on it
             // here could deadlock. The refresh stores its result through didChange(_:) into the storage it was
             // loaded from, so switch the group and unload together: now if no refresh runs, else right after it.
+            // A login or logout in between is carried into the new group by switchAccessGroup.
             let accessGroup = client.keychainAccessGroup
-            if tokenMutex.try() {
+            if beginImmediateAccessGroupSwitch() {
                 switchAccessGroup(to: accessGroup)
                 tokenMutex.unlock()
             } else {
@@ -130,7 +164,7 @@ public class BNAppAuth: NSObject {
                     guard let self else { return }
                     self.tokenMutex.lock()
                     defer { self.tokenMutex.unlock() }
-                    self.switchAccessGroup(to: accessGroup)
+                    self.switchAccessGroup(to: accessGroup, wasDeferred: true)
                 }
             }
         }
