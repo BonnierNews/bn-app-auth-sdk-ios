@@ -308,6 +308,25 @@ final class bn_app_authTests: XCTestCase {
         XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some(nil))
     }
 
+    func testConfigure_withANewAccessGroup_shouldReloadStateReadBeforeConfigure() throws {
+        authStorageMock._storedState = nil
+        XCTAssertFalse(sut.isAuthorized)
+
+        authStorageMock._storedState = MockHelper.authStateMock()
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        XCTAssertTrue(sut.isAuthorized)
+    }
+
+    func testConfigure_withTheSameAccessGroup_shouldKeepTheLoadedState() throws {
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        authStorageMock._storedState = nil
+        XCTAssertFalse(sut.isAuthorized)
+
+        authStorageMock._storedState = MockHelper.authStateMock()
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        XCTAssertFalse(sut.isAuthorized)
+    }
+
     func testKeychainStorageLocation_shouldComeFromStorage() throws {
         authStorageMock.storageLocationReturnValue = .appGroup
         XCTAssertEqual(sut.keychainStorageLocation, .appGroup)

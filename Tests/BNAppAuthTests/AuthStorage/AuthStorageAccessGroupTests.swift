@@ -30,6 +30,10 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    private func plainState() -> OIDAuthState {
+        OIDAuthState(authorizationResponse: MockHelper.authStateMock().lastAuthorizationResponse)
+    }
+
     private func storedState() -> OIDAuthState? {
         sut.getStoredState()
     }
@@ -121,11 +125,20 @@ final class AuthStorageAccessGroupTests: XCTestCase {
 
     func testFailingGroup_fallsBackToTheDefaultGroup() {
         sut.useAccessGroup(group)
-        userDefaults.set(group, forKey: copiedKey)
         groupKeychain.readResultOverride = .failed(errSecMissingEntitlement)
         defaultKeychain._data[key] = stateData
 
         XCTAssertNotNil(storedState())
+    }
+
+    func testFailingGroup_afterTheCopy_doesNotReturnTheOldDefaultGroupItem() {
+        sut.useAccessGroup(group)
+        userDefaults.set(group, forKey: copiedKey)
+        groupKeychain.readResultOverride = .failed(errSecNotAvailable)
+        defaultKeychain._data[key] = stateData
+
+        XCTAssertNil(storedState())
+        XCTAssertEqual(defaultKeychain.readForKeyInvokeCount, 0)
     }
 
     // MARK: Writing with an access group
@@ -146,6 +159,30 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         sut.store(MockHelper.authStateMock())
         XCTAssertNotNil(defaultKeychain._data[key])
         XCTAssertNil(userDefaults.object(forKey: copiedKey))
+    }
+
+    func testStore_whenTheGroupWriteFailsAfterTheCopy_keepsTheLoginReadable() {
+        sut.useAccessGroup(group)
+        userDefaults.set(group, forKey: copiedKey)
+        groupKeychain.setDropsData = true
+
+        sut.store(plainState())
+        XCTAssertNotNil(defaultKeychain._data[key])
+        XCTAssertNil(userDefaults.object(forKey: copiedKey))
+        XCTAssertNotNil(storedState())
+    }
+
+    func testStore_afterAFallback_copiesTheNewestLoginOnceTheGroupWorks() {
+        sut.useAccessGroup(group)
+        userDefaults.set(group, forKey: copiedKey)
+        groupKeychain.setDropsData = true
+        sut.store(plainState())
+        let fallbackData = defaultKeychain._data[key]
+
+        groupKeychain.setDropsData = false
+        XCTAssertNotNil(storedState())
+        XCTAssertEqual(groupKeychain._data[key], fallbackData)
+        XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
     }
 
     func testDelete_removesBothGroupsAndKeepsTheOldLoginFromComingBack() {

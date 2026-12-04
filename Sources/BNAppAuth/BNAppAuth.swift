@@ -57,16 +57,23 @@ public class BNAppAuth: NSObject {
         self.userDefaults = userDefaults
     }
 
-    private lazy var authState: OIDAuthState? = {
-        if let state = authStorage.getStoredState() {
-            state.stateChangeDelegate = self
-            currentToken = state.lastTokenResponse?.idToken
-            return state
+    // Loaded from storage on first use. configure(client:) unloads it when the keychain access group changes, so a
+    // read before configure doesn't pin the state from the wrong group for the rest of the process.
+    private var isAuthStateLoaded = false
+    private var loadedAuthState: OIDAuthState?
+
+    private var authState: OIDAuthState? {
+        get {
+            if !isAuthStateLoaded {
+                loadedAuthState = loadStoredAuthState()
+                isAuthStateLoaded = true
+            }
+            return loadedAuthState
         }
-        return nil
-    }() {
-        didSet {
-            if let authState {
+        set {
+            loadedAuthState = newValue
+            isAuthStateLoaded = true
+            if let authState = newValue {
                 authState.stateChangeDelegate = self
                 currentToken = authState.lastTokenResponse?.idToken
                 authStorage.store(authState)
@@ -83,6 +90,13 @@ public class BNAppAuth: NSObject {
         }
     }
 
+    private func loadStoredAuthState() -> OIDAuthState? {
+        guard let state = authStorage.getStoredState() else { return nil }
+        state.stateChangeDelegate = self
+        currentToken = state.lastTokenResponse?.idToken
+        return state
+    }
+
     private var currentToken: String?
 
     private func setAuthState(_ state: OIDAuthState?) {
@@ -90,8 +104,16 @@ public class BNAppAuth: NSObject {
     }
 
     public func configure(client: ClientConfiguration) {
+        let accessGroupChanged = self.client?.keychainAccessGroup != client.keychainAccessGroup
         self.client = client
         authStorage.useAccessGroup(client.keychainAccessGroup)
+        if accessGroupChanged {
+            tokenMutex.lock()
+            isAuthStateLoaded = false
+            loadedAuthState = nil
+            currentToken = nil
+            tokenMutex.unlock()
+        }
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = 5
         sessionConfig.timeoutIntervalForResource = 5

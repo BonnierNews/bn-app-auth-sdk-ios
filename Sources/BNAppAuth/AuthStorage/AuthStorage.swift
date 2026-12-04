@@ -25,6 +25,8 @@ internal class AuthStorage: AuthStoraging {
     private let keychain: KeychainWrapping
     private let makeGroupKeychain: (String) -> KeychainWrapping
     private let userDefaults: UserDefaults
+    // Guards accessGroup and groupKeychain, and keeps each read or write from interleaving with a group change.
+    private let lock = NSLock()
     private var accessGroup: String?
     private var groupKeychain: KeychainWrapping?
 
@@ -39,40 +41,52 @@ internal class AuthStorage: AuthStoraging {
     }
 
     public func useAccessGroup(_ accessGroup: String?) {
-        self.accessGroup = accessGroup
-        groupKeychain = accessGroup.map(makeGroupKeychain)
+        synchronized {
+            self.accessGroup = accessGroup
+            groupKeychain = accessGroup.map(makeGroupKeychain)
+        }
     }
 
     public func getStoredState<T: OIDAuthState>() -> T? {
-        stateData().flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: T.self, from: $0) }
+        synchronized { stateData() }.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: T.self, from: $0) }
     }
 
     public func store<T: OIDAuthState>(_ state: T) {
         guard let stateData = try? NSKeyedArchiver.archivedData(withRootObject: state, requiringSecureCoding: false) else {
             return
         }
-        guard let groupKeychain else {
-            keychain.set(stateData, forKey: Constants.keychainAuthStateKey)
-            return
-        }
-        groupKeychain.set(stateData, forKey: Constants.keychainAuthStateKey)
-        if case .found = groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
-            markCopiedToAccessGroup()
-        } else {
-            // A group the app isn't entitled to would otherwise drop the login on the next launch.
-            keychain.set(stateData, forKey: Constants.keychainAuthStateKey)
+        synchronized {
+            guard let groupKeychain else {
+                keychain.set(stateData, forKey: Constants.keychainAuthStateKey)
+                return
+            }
+            groupKeychain.set(stateData, forKey: Constants.keychainAuthStateKey)
+            if case .found = groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
+                markCopiedToAccessGroup()
+            } else {
+                // A group the app isn't entitled to would otherwise drop the login on the next launch. The default
+                // group now holds the newest login, so reads must go back to it until a group write succeeds.
+                keychain.set(stateData, forKey: Constants.keychainAuthStateKey)
+                clearCopiedToAccessGroup()
+            }
         }
     }
 
     public func delete() {
-        groupKeychain?.delete(forKey: Constants.keychainAuthStateKey)
-        keychain.delete(forKey: Constants.keychainAuthStateKey)
-        if groupKeychain != nil {
-            markCopiedToAccessGroup()
+        synchronized {
+            groupKeychain?.delete(forKey: Constants.keychainAuthStateKey)
+            keychain.delete(forKey: Constants.keychainAuthStateKey)
+            if groupKeychain != nil {
+                markCopiedToAccessGroup()
+            }
         }
     }
 
     public var storageLocation: KeychainStorageLocation? {
+        synchronized { currentStorageLocation() }
+    }
+
+    private func currentStorageLocation() -> KeychainStorageLocation? {
         if let groupKeychain {
             switch groupKeychain.read(forKey: Constants.keychainAuthStateKey) {
                 case .found:
@@ -103,7 +117,9 @@ internal class AuthStorage: AuthStoraging {
             case .locked:
                 return nil
             case .failed:
-                return keychain.data(forKey: Constants.keychainAuthStateKey)
+                // Once the login is in the group, the default-group item is an old copy whose refresh token may be
+                // spent, so treat a failed group read like a locked keychain.
+                return hasCopiedToAccessGroup ? nil : keychain.data(forKey: Constants.keychainAuthStateKey)
             case .notFound:
                 return hasCopiedToAccessGroup ? nil : copyFromDefaultGroup(into: groupKeychain)
         }
@@ -135,5 +151,15 @@ internal class AuthStorage: AuthStoraging {
     private func markCopiedToAccessGroup() {
         guard let accessGroup else { return }
         userDefaults.set(accessGroup, forKey: UserDefaultsKeys.BnKeychainCopiedToAccessGroup.rawValue)
+    }
+
+    private func clearCopiedToAccessGroup() {
+        userDefaults.removeObject(forKey: UserDefaultsKeys.BnKeychainCopiedToAccessGroup.rawValue)
+    }
+
+    private func synchronized<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }

@@ -199,10 +199,11 @@ An app group has no Team ID in its name, and it can be registered to the new tea
 - the login is read from and written to that group;
 - the first read finds no login in the group, copies the login from the default group into it and records that in `UserDefaults`. The default-group item is kept. After that, the default group is never read again;
 - while the keychain is locked, nothing is copied and the next read tries again;
-- if the app can't use the group, for example because the entitlement is missing, the login is read from and written to the default group as before;
+- if the app can't use the group, for example because the entitlement is missing, the login is read from and written to the default group as before. A failed write to the group also undoes the record, so the next read copies the newest login again;
+- once the login is in the group, a failed read of the group is treated like a locked keychain, and the older default-group item is not used;
 - `logout` and `clearState()` delete the login from both groups.
 
-The app must have the group in its `com.apple.security.application-groups` entitlement, and the access group must be set through `configure(client:)` before anything reads the login.
+The app must have the group in its `com.apple.security.application-groups` entitlement, and the access group is set through `configure(client:)`. A login read before `configure(client:)` is read again from the group once it is set.
 
 Before an app is transferred, release a version from the old team with `keychainAccessGroup` set, so the login is copied when users open it. After the transfer, delete the app group in the old team and register it in the new one. Users who never opened that version are still logged out.
 
