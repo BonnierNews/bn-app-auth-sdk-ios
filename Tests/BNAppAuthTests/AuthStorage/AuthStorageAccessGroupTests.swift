@@ -172,7 +172,6 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         sut.useAccessGroup(group)
 
         sut.store(MockHelper.authStateMock())
-        print("DBG group", groupKeychain._data[key] as Any, "default", defaultKeychain._data[key] as Any, "flag", userDefaults.object(forKey: copiedKey) as Any)
         XCTAssertNotNil(groupKeychain._data[key])
         XCTAssertNil(defaultKeychain._data[key])
         XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
@@ -237,7 +236,6 @@ final class AuthStorageAccessGroupTests: XCTestCase {
 
         groupKeychain.setDropsData = false
         sut.store(plainState())
-        print("DBG group", groupKeychain._data[key] as Any, "default", defaultKeychain._data[key] as Any, "flag", userDefaults.object(forKey: copiedKey) as Any)
         XCTAssertNotNil(groupKeychain._data[key])
         XCTAssertNil(defaultKeychain._data[key])
     }
@@ -272,7 +270,6 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         groupKeychain.deleteFails = true
 
         sut.delete()
-        print("DBG group", groupKeychain._data[key] as Any, "default", defaultKeychain._data[key] as Any, "flag", userDefaults.object(forKey: copiedKey) as Any)
         XCTAssertNotNil(groupKeychain._data[key])
         XCTAssertNil(storedState())
         XCTAssertEqual(sut.storageLocation, KeychainStorageLocation.none)

@@ -88,11 +88,13 @@ public class BNAppAuth: NSObject {
     private var currentToken: String?
 
     // The single place that replaces the state: it persists or clears it and notifies the listeners.
-    private func setAuthState(_ state: OIDAuthState?) {
+    // A migration runs under tokenMutex like a refresh, so its result belongs to the group it started in and must
+    // not be carried into a group switch queued behind it.
+    private func setAuthState(_ state: OIDAuthState?, carriesIntoPendingSwitch: Bool = true) {
         stateLock.lock()
         loadedAuthState = state
         isAuthStateLoaded = true
-        if pendingAccessGroupSwitches > 0 {
+        if carriesIntoPendingSwitch && pendingAccessGroupSwitches > 0 {
             isStateReplacedDuringPendingSwitch = true
         }
         if let state {
@@ -363,7 +365,7 @@ public class BNAppAuth: NSObject {
 
                 let success = self.performSilentExchangeSync(oldIdToken: currentToken)
                 if !success {
-                    self.clearState()
+                    self.setAuthState(nil, carriesIntoPendingSwitch: false)
                     completion(.failure(BNAppAuthError.oidcCallbackFailedWithUnknownError))
                     return
                 }
@@ -447,7 +449,7 @@ public class BNAppAuth: NSObject {
 
         var success = false
         let sema = DispatchSemaphore(value: 0)
-        exchangeIdToken(oldIdToken: oldIdToken, newExchangeEndpoint: exchangeEndpoint) { result in
+        exchangeIdToken(oldIdToken: oldIdToken, newExchangeEndpoint: exchangeEndpoint, carriesIntoPendingSwitch: false) { result in
             switch result {
             case .success(let token):
                 success = token != nil
@@ -514,6 +516,20 @@ public class BNAppAuth: NSObject {
     public func exchangeIdToken(
         oldIdToken: String,
         newExchangeEndpoint: URL,
+        completion: @escaping (Result<String?,Error>) -> Void
+    ) {
+        exchangeIdToken(
+            oldIdToken: oldIdToken,
+            newExchangeEndpoint: newExchangeEndpoint,
+            carriesIntoPendingSwitch: true,
+            completion: completion
+        )
+    }
+
+    private func exchangeIdToken(
+        oldIdToken: String,
+        newExchangeEndpoint: URL,
+        carriesIntoPendingSwitch: Bool,
         completion: @escaping (Result<String?,Error>) -> Void
     ) {
         guard let client = client else {
@@ -598,7 +614,7 @@ public class BNAppAuth: NSObject {
                     tokenResponse: tokenResponse
                 )
 
-                self.setAuthState(ordinaryState)
+                self.setAuthState(ordinaryState, carriesIntoPendingSwitch: carriesIntoPendingSwitch)
                 authState?.update(with: tokenResponse, error: nil)
                 completion(.success(self.currentToken))
             }
