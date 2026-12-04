@@ -58,6 +58,22 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         XCTAssertNil(userDefaults.object(forKey: copiedKey))
     }
 
+    func testGroupRemovedAndSetAgain_copiesTheLoginStoredWithoutTheGroup() {
+        sut.useAccessGroup(group)
+        sut.store(plainState())
+        XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
+
+        // A version without the group stores the login in the default group, which a real keychain does by
+        // deleting the item in every group.
+        sut.useAccessGroup(nil)
+        sut.store(plainState())
+        groupKeychain._data[key] = nil
+
+        sut.useAccessGroup(group)
+        XCTAssertNotNil(storedState())
+        XCTAssertNotNil(groupKeychain._data[key])
+    }
+
     // MARK: Reading with an access group
 
     func testGroupHit_returnsTheGroupItemWithoutReadingTheDefaultGroup() {
@@ -156,6 +172,7 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         sut.useAccessGroup(group)
 
         sut.store(MockHelper.authStateMock())
+        print("DBG group", groupKeychain._data[key] as Any, "default", defaultKeychain._data[key] as Any, "flag", userDefaults.object(forKey: copiedKey) as Any)
         XCTAssertNotNil(groupKeychain._data[key])
         XCTAssertNil(defaultKeychain._data[key])
         XCTAssertEqual(userDefaults.object(forKey: copiedKey) as? String, group)
@@ -220,6 +237,7 @@ final class AuthStorageAccessGroupTests: XCTestCase {
 
         groupKeychain.setDropsData = false
         sut.store(plainState())
+        print("DBG group", groupKeychain._data[key] as Any, "default", defaultKeychain._data[key] as Any, "flag", userDefaults.object(forKey: copiedKey) as Any)
         XCTAssertNotNil(groupKeychain._data[key])
         XCTAssertNil(defaultKeychain._data[key])
     }
@@ -254,6 +272,7 @@ final class AuthStorageAccessGroupTests: XCTestCase {
         groupKeychain.deleteFails = true
 
         sut.delete()
+        print("DBG group", groupKeychain._data[key] as Any, "default", defaultKeychain._data[key] as Any, "flag", userDefaults.object(forKey: copiedKey) as Any)
         XCTAssertNotNil(groupKeychain._data[key])
         XCTAssertNil(storedState())
         XCTAssertEqual(sut.storageLocation, KeychainStorageLocation.none)

@@ -58,7 +58,10 @@ internal class AuthStorage: AuthStoraging {
         }
         synchronized {
             guard let groupKeychain else {
+                // A query without a group writes the default group and deletes the item in every other group, so a
+                // group set again later must copy this login instead of trusting a copy made before.
                 keychain.set(stateData, forKey: key)
+                clearCopiedToAccessGroup()
                 clearDeletePendingIfStored(stateData, in: keychain)
                 return
             }
