@@ -503,6 +503,7 @@ final class bn_app_authTests: XCTestCase {
         wait(for: [migrated], timeout: 2)
         AuthorizationServiceMock.performBeforeCallback = nil
 
+        authStorageMock._storedState = nil
         let afterSwitch = XCTestExpectation(description: "Storage switched after the migration")
         sut.getIdToken { _ in
             afterSwitch.fulfill()
