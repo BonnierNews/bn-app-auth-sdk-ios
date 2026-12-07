@@ -298,6 +298,226 @@ final class bn_app_authTests: XCTestCase {
         }
     }
     
+    func testConfigure_shouldPassTheKeychainAccessGroupToStorage() throws {
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+    }
+
+    func testConfigure_withoutKeychainAccessGroup_shouldPassNil() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some(nil))
+    }
+
+    func testConfigure_withANewAccessGroup_shouldReloadStateReadBeforeConfigure() throws {
+        authStorageMock._storedState = nil
+        XCTAssertFalse(sut.isAuthorized)
+
+        authStorageMock._storedState = MockHelper.authStateMock()
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        XCTAssertTrue(sut.isAuthorized)
+    }
+
+    func testConfigure_withTheSameAccessGroup_shouldKeepTheLoadedState() throws {
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        authStorageMock._storedState = nil
+        XCTAssertFalse(sut.isAuthorized)
+
+        authStorageMock._storedState = MockHelper.authStateMock()
+        sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+        XCTAssertFalse(sut.isAuthorized)
+    }
+
+    func testConfigure_withANewAccessGroupDuringARefresh_shouldNotBlockAndReloadAfterIt() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        let refreshingState = MockHelper.authStateMock()
+        authStorageMock._storedState = refreshingState
+        let reloadedState = MockHelper.authStateMock()
+        let expectation = XCTestExpectation(description: "Refresh completes")
+
+        // AppAuth delivers the refresh on the main queue while getIdToken holds tokenMutex, so configure must not
+        // wait for that lock on main.
+        refreshingState.performActionBeforeCompletion = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.authStorageMock._storedState = reloadedState
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+            }
+        }
+        sut.getIdToken(forceRefresh: true) { _ in
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2)
+
+        let reloaded = XCTestExpectation(description: "State reloaded after the refresh")
+        sut.getIdToken { _ in
+            reloaded.fulfill()
+        }
+        wait(for: [reloaded], timeout: 2)
+        XCTAssertTrue(reloadedState.stateChangeDelegate === sut)
+    }
+
+    func testConfigure_withANewAccessGroupDuringARefresh_shouldSwitchStorageOnlyAfterIt() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        let refreshingState = MockHelper.authStateMock()
+        authStorageMock._storedState = refreshingState
+        let expectation = XCTestExpectation(description: "Refresh completes")
+        var groupDuringRefresh: String??
+
+        refreshingState.performActionBeforeCompletion = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+                groupDuringRefresh = self.authStorageMock.useAccessGroupLastValue
+            }
+        }
+        sut.getIdToken(forceRefresh: true) { _ in
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2)
+        refreshingState.performActionBeforeCompletion = nil
+
+        let afterRefresh = XCTestExpectation(description: "Storage switched after the refresh")
+        sut.getIdToken { _ in
+            afterRefresh.fulfill()
+        }
+        wait(for: [afterRefresh], timeout: 2)
+        XCTAssertEqual(groupDuringRefresh, .some(nil))
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+    }
+
+    func testConfigure_loginDuringADeferredSwitch_shouldCarryTheLoginIntoTheNewGroup() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        sut.delegate = delegateMock
+        let refreshingState = MockHelper.authStateMock()
+        authStorageMock._storedState = refreshingState
+        let loggedInState = MockHelper.authStateMock()
+        authFlowBuilderMock.defaultAuthorizationFlowWasCalledTimes = { [weak self] _ in
+            self?.authFlowBuilderMock.defaultAuthorizationFlowLastCompletion?(loggedInState, nil)
+        }
+        let expectation = XCTestExpectation(description: "Refresh completes")
+
+        refreshingState.performActionBeforeCompletion = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+                self.sut.login(completion: nil)
+            }
+        }
+        sut.getIdToken(forceRefresh: true) { _ in
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2)
+        refreshingState.performActionBeforeCompletion = nil
+
+        let afterSwitch = XCTestExpectation(description: "Storage switched after the refresh")
+        sut.getIdToken { _ in
+            afterSwitch.fulfill()
+        }
+        wait(for: [afterSwitch], timeout: 2)
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+        XCTAssertEqual(authStorageMock.storedInGroups.last, .some("group.test"))
+        XCTAssertTrue(authStorageMock._storedState === loggedInState)
+        XCTAssertTrue(sut.isAuthorized)
+    }
+
+    func testConfigure_logoutDuringADeferredSwitch_shouldDeleteTheLoginInTheNewGroup() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        let refreshingState = MockHelper.authStateMock()
+        authStorageMock._storedState = refreshingState
+        let expectation = XCTestExpectation(description: "Refresh completes")
+
+        refreshingState.performActionBeforeCompletion = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+                self.sut.clearState()
+            }
+        }
+        sut.getIdToken(forceRefresh: true) { _ in
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 2)
+        refreshingState.performActionBeforeCompletion = nil
+
+        let afterSwitch = XCTestExpectation(description: "Storage switched after the refresh")
+        sut.getIdToken { _ in
+            afterSwitch.fulfill()
+        }
+        wait(for: [afterSwitch], timeout: 2)
+        XCTAssertEqual(authStorageMock.deletedInGroups.last, .some("group.test"))
+        XCTAssertFalse(sut.isAuthorized)
+    }
+
+    func testConfigure_migrationFailingDuringADeferredSwitch_shouldNotDeleteTheLoginInTheNewGroup() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        userDefaultsMock.set(false, forKey: UserDefaultsKeys.BnMigrationCompleted.rawValue)
+        authStorageMock._storedState = MockHelper.authStateMock()
+        AuthorizationServiceMock.performErrorReturnValue = NSError(domain: "test", code: 401)
+        AuthorizationServiceMock.performBeforeCallback = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+            }
+        }
+        let migrated = XCTestExpectation(description: "Migration fails")
+        sut.getIdToken { _ in
+            migrated.fulfill()
+        }
+        wait(for: [migrated], timeout: 2)
+        AuthorizationServiceMock.performBeforeCallback = nil
+
+        let afterSwitch = XCTestExpectation(description: "Storage switched after the migration")
+        sut.getIdToken { _ in
+            afterSwitch.fulfill()
+        }
+        wait(for: [afterSwitch], timeout: 2)
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+        XCTAssertFalse(authStorageMock.deletedInGroups.contains(.some("group.test")))
+    }
+
+    func testConfigure_migrationDuringADeferredSwitch_shouldNotStoreItsResultInTheNewGroup() throws {
+        sut.configure(client: MockHelper.clientConfiguration())
+        userDefaultsMock.set(false, forKey: UserDefaultsKeys.BnMigrationCompleted.rawValue)
+        let oldState = MockHelper.authStateMock()
+        oldState.performActionIdTokenReturnValue = "old-token"
+        authStorageMock._storedState = oldState
+        authServiceMock.performReturnValue = TokenResponseMock(
+            request: OIDTokenRequest(
+                configuration: AuthorizationServiceMock.configurationReturnValue,
+                grantType: "urn:ietf:params:oauth:grant-type:token-exchange",
+                authorizationCode: nil,
+                redirectURL: nil,
+                clientID: "clientId",
+                clientSecret: nil,
+                scopes: ["openid"],
+                refreshToken: nil,
+                codeVerifier: nil,
+                additionalParameters: nil
+            ),
+            parameters: ["id_token": "migrated-token" as NSString, "refresh_token": "new-refresh-token" as NSString]
+        )
+        AuthorizationServiceMock.performBeforeCallback = { [unowned self] in
+            DispatchQueue.main.sync {
+                self.sut.configure(client: MockHelper.clientConfiguration(keychainAccessGroup: "group.test"))
+            }
+        }
+        let migrated = XCTestExpectation(description: "Migration completes")
+        sut.getIdToken { _ in
+            migrated.fulfill()
+        }
+        wait(for: [migrated], timeout: 2)
+        AuthorizationServiceMock.performBeforeCallback = nil
+
+        authStorageMock._storedState = nil
+        let afterSwitch = XCTestExpectation(description: "Storage switched after the migration")
+        sut.getIdToken { _ in
+            afterSwitch.fulfill()
+        }
+        wait(for: [afterSwitch], timeout: 2)
+        XCTAssertEqual(authStorageMock.useAccessGroupLastValue, .some("group.test"))
+        XCTAssertFalse(authStorageMock.storedInGroups.contains(.some("group.test")))
+    }
+
+    func testKeychainStorageLocation_shouldComeFromStorage() throws {
+        authStorageMock.storageLocationReturnValue = .appGroup
+        XCTAssertEqual(sut.keychainStorageLocation, .appGroup)
+    }
+
     func testLogin_configuredAndWithDelegate_shouldCallDiscoveryAndDefaultAuthorizationFlowBuilder() throws {
         sut.configure(client: MockHelper.clientConfiguration())
         sut.delegate = delegateMock

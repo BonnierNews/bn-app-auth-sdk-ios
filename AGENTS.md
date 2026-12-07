@@ -53,11 +53,14 @@ parts that need UIKit/a simulator.
   `Definitions/BNAppAuth+Globals.swift` exist purely as test seams — preserve them
   when refactoring.
 - **State storage:** `OIDAuthState` is archived into the Keychain via
-  `AuthStorage`/`KeychainWrapper`. The in-memory `authState` `didSet` is the single
-  place that persists state, clears it, and fires `onStateChangeListeners` — route
-  all state mutations through `setAuthState(_:)`, not by writing the Keychain directly.
+  `AuthStorage`/`KeychainWrapper`. `setAuthState(_:)` is the single place that
+  persists state, clears it, and fires `onStateChangeListeners` — route all state
+  mutations through it, not by writing the Keychain directly.
 - **Concurrency:** token access is guarded by `tokenMutex` (`NSLock`) and an
-  `isolationQueue`. Keep new token reads/writes behind these.
+  `isolationQueue`. Keep new token reads/writes behind these. A refresh holds
+  `tokenMutex` while it waits for AppAuth's callback on the main queue, so never
+  block on `tokenMutex` from the main thread. The in-memory state is guarded by
+  `stateLock`, which is never held while waiting.
 - **Migration:** when `ClientConfiguration.useMigration == true`, the SDK migrates
   users from the issuer's `/oidc` to `/oauth`, tracked by the `BnMigrationCompleted`
   UserDefaults flag. The example app's "Exchange Token / Test Migration" button

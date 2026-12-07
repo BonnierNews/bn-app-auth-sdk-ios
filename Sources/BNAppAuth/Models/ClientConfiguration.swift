@@ -12,6 +12,7 @@ extension BNAppAuth {
         let customScopes: Array<String>?
         let isDebuggable: Bool
         let useMigration: Bool
+        let keychainAccessGroup: String?
         
         public init(
             issuer: URL,
@@ -23,7 +24,8 @@ extension BNAppAuth {
             useCustomBrowser: Bool = false,
             customScopes: Array<String>? = nil,
             isDebuggable: Bool = false,
-            useMigration: Bool = false
+            useMigration: Bool = false,
+            keychainAccessGroup: String? = nil
         ) {
             self.issuer = issuer
             self.clientId = clientId
@@ -35,6 +37,7 @@ extension BNAppAuth {
             self.customScopes = customScopes
             self.isDebuggable = isDebuggable
             self.useMigration = useMigration
+            self.keychainAccessGroup = keychainAccessGroup
         }
     }
 }
