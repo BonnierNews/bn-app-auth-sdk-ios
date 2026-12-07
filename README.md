@@ -198,7 +198,8 @@ An app group has no Team ID in its name, and it can be registered to the new tea
 
 - the login is read from and written to that group;
 - the first read finds no login in the group, copies the login from the default group into it and records that in `UserDefaults`. Once the group write is confirmed, the default-group item is deleted, and after that the default group is never read again;
-- while the keychain is locked, nothing is copied and the next read tries again;
+- if a later version removes `keychainAccessGroup`, the login is stored in the default group again, and a version that sets the group again copies it once more;
+- while the keychain is locked, nothing is copied and the user is treated as logged out until the app is launched again after the device is unlocked;
 - if the app can't use the group, for example because the entitlement is missing, the login is read from and written to the default group as before. A failed write to the group also undoes the record, so the next read copies the newest login again;
 - once the login is in the group, a failed read of the group is treated like a locked keychain, and the older default-group item is not used;
 - `logout` and `clearState()` delete the login from both groups. If a delete fails, the login is treated as logged out and the delete is tried again on the next read.
